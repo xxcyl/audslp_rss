@@ -32,6 +32,37 @@ def extract_major_mesh_terms(pubmed_article_el):
     ]
 
 
+# 台灣用語：gpt-5.4-nano 偶爾會用中國大陸用語（例如 普通話、下頜、人工耳蝸），
+# 兩個翻譯 prompt 都附上這張對照表請模型改用台灣說法。
+TAIWAN_TERMS_PROMPT = """用語一律採台灣慣用說法，不要用中國大陸用語，例如：
+普通話→華語、下頜→下顎、人工耳蝸→人工電子耳、噪聲→噪音、信噪比→訊噪比、篩查→篩檢、隨訪→追蹤、干預→介入、質量→品質、水平→程度、薈萃分析→統合分析、系統綜述→系統性回顧、網絡→網路、算法→演算法、優化→最佳化、智能→智慧、視頻→影片、信息→資訊、軟件→軟體、在線→線上、依從性→遵從性、樣本量→樣本數、卒中→中風"""
+
+# 模型沒照做時的最後一道防線：只放「換了不會誤判」的詞。替換後的詞不能包含
+# 原詞（例如 算法→演算法 會把「演算法」變成「演演算法」），也不放 質量、水平、
+# 網絡 這類在台灣用法裡也可能正確出現的詞。
+TAIWAN_TERM_REPLACEMENTS = (
+    ("人工耳蝸", "人工電子耳"),
+    ("普通話", "華語"),
+    ("下頜", "下顎"),
+    ("信噪比", "訊噪比"),
+    ("噪聲", "噪音"),
+    ("薈萃分析", "統合分析"),
+    ("篩查", "篩檢"),
+    ("隨訪", "追蹤"),
+    ("視頻", "影片"),
+    ("軟件", "軟體"),
+)
+
+
+def to_taiwan_terms(text):
+    """把少數確定是中國大陸用語的詞換成台灣說法。"""
+    if not text:
+        return text
+    for mainland, taiwan in TAIWAN_TERM_REPLACEMENTS:
+        text = text.replace(mainland, taiwan)
+    return text
+
+
 class LiteratureProcessor:
     def __init__(self):
         """初始化文獻處理器"""
@@ -57,6 +88,11 @@ class LiteratureProcessor:
         self.consecutive_save_failures = 0
         self.consecutive_save_failure_threshold = 3
 
+        # OpenAI 呼叫失敗次數：以前錯誤被吞掉、執行照樣顯示成功（2026-12-11
+        # gpt-5-mini 停用後 25 篇沒有摘要卻沒人發現），現在文章照常存，但只要
+        # 有失敗，main() 最後會讓這次執行以失敗結束，GitHub Actions 就會顯示紅燈
+        self.ai_failure_count = 0
+
         print(f"✅ LiteratureProcessor 初始化完成")
         print(f"   - OpenAI 模型: {self.model}")
         print(f"   - 嵌入模型: {self.embedding_model}")
@@ -81,12 +117,16 @@ class LiteratureProcessor:
             response = self.client.chat.completions.create(
                 model=self.model,
                 messages=[
-                    {"role": "system", "content": f"""You are a translator specializing in academic article titles. Translate the following title to {target_language}. Ensure the translation is concise and accurate, maintaining any technical terms. Use Traditional Chinese (Taiwan) and avoid using Simplified Chinese."""},
+                    {"role": "system", "content": f"""You are a translator specializing in academic article titles. Translate the following title to {target_language}. Ensure the translation is concise and accurate, maintaining any technical terms. Use Traditional Chinese (Taiwan) and avoid using Simplified Chinese.
+
+Write for readers in Taiwan: use Taiwan terminology, not mainland Chinese terms. """ + TAIWAN_TERMS_PROMPT + """
+Output only the translated title."""},
                     {"role": "user", "content": text}
                 ]
             )
-            return response.choices[0].message.content.strip()
+            return to_taiwan_terms(response.choices[0].message.content.strip())
         except Exception as e:
+            self.ai_failure_count += 1
             print(f"Error in translate_title: {e}")
             return text
 
@@ -112,13 +152,14 @@ Ensure the summary captures the essence of the research while being extremely co
             )
             return response.choices[0].message.content.strip()
         except Exception as e:
+            self.ai_failure_count += 1
             print(f"Error in generate_english_tldr: {e}")
             return None
 
     def translate_tldr_to_chinese(self, english_tldr):
         """將英文TL;DR翻譯成白話中文"""
         try:
-            prompt = """你是專業的學術內容編輯，專門為網頁閱讀體驗優化學術摘要。請將以下英文學術摘要翻譯成適合網頁瀏覽的繁體中文：
+            prompt = """你是專業的學術內容編輯，專門為網頁閱讀體驗優化學術摘要。請將以下英文學術摘要翻譯成適合網頁瀏覽、台灣讀者習慣的繁體中文：
 
 格式要求：
 • 控制在 80-120 字以內，方便手機閱讀
@@ -131,7 +172,11 @@ Ensure the summary captures the essence of the research while being extremely co
 • 語調專業但親和，適合一般知識分子閱讀
 • 強調實際影響和應用價值
 
-範例格式：研究發現新藥X能降低50%的心臟病風險｜透過6個月臨床試驗證實｜預計明年進入第三期測試階段"""
+範例格式：研究發現新藥X能降低50%的心臟病風險｜透過6個月臨床試驗證實｜預計明年進入第三期測試階段
+
+""" + TAIWAN_TERMS_PROMPT + """
+
+字數上限 120 字，超過請刪減次要細節。只輸出摘要本身。"""
 
             response = self.client.chat.completions.create(
                 model=self.model,
@@ -140,8 +185,9 @@ Ensure the summary captures the essence of the research while being extremely co
                     {"role": "user", "content": english_tldr}
                 ]
             )
-            return response.choices[0].message.content.strip()
+            return to_taiwan_terms(response.choices[0].message.content.strip())
         except Exception as e:
+            self.ai_failure_count += 1
             print(f"Error in translate_tldr_to_chinese: {e}")
             return None
 
@@ -152,6 +198,11 @@ Ensure the summary captures the essence of the research while being extremely co
         "provide the", "provide me", "please provide", "no content", "no text",
         "unable to generate", "as an ai", "i need the", "i don't have",
         "i do not have", "no abstract", "cannot summarize", "can't summarize",
+        # 2026-12-16：更正啟事（沒有摘要）被寫成「The provided text does not
+        # include an abstract…」「請提供研究摘要」，上面的詞沒擋到
+        "the provided text", "does not include an abstract",
+        "does not contain an abstract", "not an abstract", "paste the",
+        "請提供", "請貼上", "你提供的", "您提供的", "未提供任何研究摘要",
     )
 
     def _looks_like_summary_failure(self, text):
@@ -273,6 +324,7 @@ Ensure the summary captures the essence of the research while being extremely co
             return embeddings
             
         except Exception as e:
+            self.ai_failure_count += 1
             print(f"❌ 向量嵌入生成失敗: {e}")
             return [None] * len(text_list)
 
@@ -728,6 +780,9 @@ def main():
             print(f"🔧 重新處理模式：{pmids}")
             processor = LiteratureProcessor()
             processor.reprocess_articles(pmids)
+            if processor.ai_failure_count > 0:
+                print(f"❌ 本次有 {processor.ai_failure_count} 次 OpenAI 呼叫失敗，詳見上方 log")
+                sys.exit(1)
             print("Reprocessing completed successfully")
             return
 
@@ -756,6 +811,10 @@ def main():
 
         if processor.save_failure_count > 0:
             print(f"❌ 本次執行有 {processor.save_failure_count} 篇文章資料庫寫入失敗，詳見上方 log")
+            sys.exit(1)
+
+        if processor.ai_failure_count > 0:
+            print(f"❌ 本次有 {processor.ai_failure_count} 次 OpenAI 呼叫失敗（文章已存，但摘要或翻譯可能缺漏），詳見上方 log")
             sys.exit(1)
 
         print("RSS data processing completed successfully")
