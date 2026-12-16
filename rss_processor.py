@@ -38,7 +38,7 @@ class LiteratureProcessor:
         # 初始化 OpenAI 客戶端
         self.api_key = self.get_openai_api_key()
         self.client = OpenAI(api_key=self.api_key)
-        self.model = "gpt-5-mini"
+        self.model = "gpt-5.4-nano"  # gpt-5-mini 已於 2026-12-11 停用；gpt-5.4-nano 預計 2027-04-01 停用，之前要再換
         
         # 向量嵌入設定
         self.enable_embeddings = True
